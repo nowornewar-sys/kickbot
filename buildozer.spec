@@ -28,11 +28,17 @@ orientation = portrait
 # (bool) Indicate if the application should be fullscreen or not
 fullscreen = 0
 
+# (bool) Accept Android SDK license automatically
+android.accept_sdk_license = True
+
 # (list) Permissions
 android.permissions = INTERNET,ACCESS_NETWORK_STATE
 
 # (int) Target Android API, should be as high as possible.
 android.api = 33
+
+# (str) Android build tools version to use
+android.build_tools_version = 34.0.0
 
 # (int) Minimum API your APK / AAB will support.
 android.minapi = 21
