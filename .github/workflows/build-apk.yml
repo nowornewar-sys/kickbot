@@ -20,14 +20,55 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            git zip unzip openjdk-17-jdk autoconf libtool libtool-bin \
+            git zip unzip openjdk-17-jdk autoconf automake libtool libtool-bin \
             pkg-config zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo5 \
-            cmake libffi-dev libssl-dev automake autopoint gettext patch
+            cmake libffi-dev libssl-dev autopoint gettext patch build-essential \
+            ccache libltdl-dev
 
       - name: Install Buildozer
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install "Cython==0.29.36" "buildozer==1.5.0"
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install "Cython<3" buildozer
+
+      - name: Patch buildozer.spec for stable build
+        run: |
+          python - <<'PY'
+          p = 'buildozer.spec'
+          t = open(p, encoding='utf-8').read()
+
+          def ensure_line(key, value):
+              global t
+              line = f'{key} = {value}'
+              import re
+              pat = re.compile(rf'(?m)^[#\s]*{re.escape(key)}\s*=.*$')
+              if pat.search(t):
+                  t = pat.sub(line, t, count=1)
+              else:
+                  t = t.replace('[app]', f'[app]\n{line}', 1)
+
+          ensure_line('android.accept_sdk_license', 'True')
+          ensure_line('android.api', '33')
+          ensure_line('android.minapi', '21')
+          ensure_line('android.ndk_api', '21')
+          ensure_line('android.archs', 'arm64-v8a')
+          ensure_line('android.build_tools_version', '34.0.0')
+          ensure_line('android.permissions', 'INTERNET,ACCESS_NETWORK_STATE')
+          ensure_line('requirements', 'python3,kivy,websockets,certifi')
+
+          lines = t.splitlines()
+          seen = set()
+          out = []
+          for line in lines:
+              key = line.split('=',1)[0].strip()
+              if key in ('android.accept_sdk_license','android.api','android.minapi','android.ndk_api','android.archs','android.build_tools_version','android.permissions','requirements') and not line.strip().startswith('#'):
+                  if key in seen:
+                      continue
+                  seen.add(key)
+              out.append(line)
+          open(p, 'w', encoding='utf-8').write('\n'.join(out) + '\n')
+          print('patched')
+          print(open(p).read())
+          PY
 
       - name: Build debug APK with Buildozer
         run: |
