@@ -6,7 +6,7 @@ source.dir     = .
 source.include_exts = py,png,jpg,kv,atlas,json,txt
 version        = 3.0.0
 
-requirements = python3==3.11.6,kivy==2.3.0,kivymd==1.2.0,websockets==12.0,curl-cffi==0.6.2,certifi,charset-normalizer,idna,urllib3
+requirements = python3==3.11.6,kivy==2.3.0,kivymd==1.2.0,websockets==12.0,certifi,charset-normalizer,idna,urllib3
 
 android.minapi        = 21
 android.ndk           = 25b
