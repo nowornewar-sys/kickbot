@@ -23,7 +23,7 @@ jobs:
             git zip unzip openjdk-17-jdk autoconf automake libtool libtool-bin \
             pkg-config zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo5 \
             cmake libffi-dev libssl-dev autopoint gettext patch build-essential \
-            ccache libltdl-dev
+            ccache libltdl-dev liblzma-dev
 
       - name: Install Buildozer
         run: |
@@ -70,13 +70,79 @@ jobs:
           print(open(p).read())
           PY
 
-      - name: Build debug APK with Buildozer
+      - name: Build debug APK with Buildozer (auto-fix retry)
         run: |
-          yes | buildozer -v android debug
+          set +e
+
+          run_build() {
+            yes | buildozer -v android debug 2>&1 | tee build.log
+            return ${PIPESTATUS[0]}
+          }
+
+          apply_fixes() {
+            local log="build.log"
+            local fixed=0
+
+            if grep -q "Aidl not found\|build-tools;38.0.0rc1\|build-tools folder not found" "$log"; then
+              echo "==> AUTO-FIX: build-tools/aidl issue detected"
+              SDK="$HOME/.buildozer/android/platform/android-sdk"
+              if [ -d "$SDK" ]; then
+                SDKMANAGER=""
+                if [ -x "$SDK/cmdline-tools/latest/bin/sdkmanager" ]; then SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"; fi
+                if [ -z "$SDKMANAGER" ] && [ -x "$SDK/tools/bin/sdkmanager" ]; then SDKMANAGER="$SDK/tools/bin/sdkmanager"; fi
+                if [ -n "$SDKMANAGER" ]; then
+                  yes | "$SDKMANAGER" --sdk_root="$SDK" "platform-tools" "platforms;android-33" "build-tools;34.0.0" "build-tools;36.0.0" || true
+                fi
+                if [ -d "$SDK/build-tools/34.0.0" ]; then
+                  for missing in 38.0.0-rc1 38.0.0 36.0.0 35.0.0; do
+                    [ -d "$SDK/build-tools/$missing" ] || ln -s "$SDK/build-tools/34.0.0" "$SDK/build-tools/$missing"
+                  done
+                fi
+                ls -la "$SDK/build-tools/" || true
+              fi
+              fixed=1
+            fi
+
+            if grep -q "AC_PROG_LIBTOOL\|possibly undefined macro: AC_PROG_LIBTOOL\|autoreconf: error" "$log"; then
+              echo "==> AUTO-FIX: libtool/autoreconf issue detected"
+              sudo apt-get install -y libtool libtool-bin autopoint gettext automake autoconf pkg-config || true
+              find .buildozer -type d -name "libffi*" -path "*/other_builds/*" -maxdepth 8 -exec rm -rf {} + 2>/dev/null || true
+              fixed=1
+            fi
+
+            if grep -q "capture_logging" "$log"; then
+              echo "==> AUTO-FIX: pip/capture_logging issue detected"
+              python -m pip install --upgrade "pip<25" || true
+              rm -rf .buildozer/android/platform/build-*/build/venv 2>/dev/null || true
+              fixed=1
+            fi
+
+            return $fixed
+          }
+
+          run_build
+          STATUS=$?
+          if [ $STATUS -ne 0 ]; then
+            echo "==== FIRST ATTEMPT FAILED (exit $STATUS). TRYING AUTO-FIX ===="
+            apply_fixes
+            echo "==== RETRYING BUILD ===="
+            run_build
+            STATUS=$?
+          fi
+
+          if [ $STATUS -ne 0 ]; then
+            echo "==== BUILD FAILED AFTER RETRY (exit $STATUS) ===="
+            echo "==== LAST 120 LINES ===="
+            tail -120 build.log || true
+          fi
+
+          exit $STATUS
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: kick-viewer-apk
           path: bin/*.apk
+          if-no-files-found: warn
           
