@@ -28,7 +28,8 @@ jobs:
             autoconf libtool pkg-config \
             zlib1g-dev libncurses5-dev \
             cmake libffi-dev libssl-dev \
-            lld
+            lld build-essential \
+            ccache
 
       - name: Use Java 17
         run: |
@@ -42,9 +43,12 @@ jobs:
 
       - name: Build APK
         run: |
-          buildozer android debug 2>&1 | tee build.log
-          if [ ! -f bin/*.apk ]; then
-            echo "BUILD FAILED"
+          buildozer -v android debug 2>&1 | tee build.log
+          EXIT_CODE=${PIPESTATUS[0]}
+          if [ $EXIT_CODE -ne 0 ]; then
+            echo "======= HATA SATIRI ======="
+            grep -i "error\|exception\|failed\|No matching" build.log | tail -30
+            echo "======= SON 50 SATIR ======="
             tail -50 build.log
             exit 1
           fi
@@ -55,3 +59,11 @@ jobs:
           name: KickViewerBot-APK
           path: bin/*.apk
           retention-days: 7
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          retention-days: 3
