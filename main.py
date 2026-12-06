@@ -1,576 +1,457 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""
-Kick Viewer - Android Kivy app
-Black & white classy UI.
-created by redlue
-"""
-
 import asyncio
 import os
 import threading
 from datetime import datetime
+from queue import Queue, Empty
+from typing import Optional
+
+os.environ.setdefault("KIVY_NO_ENV_CONFIG","1")
 
 from kivy.app import App
-from kivy.clock import Clock
+from kivy.clock import Clock, mainthread
 from kivy.core.window import Window
-from kivy.metrics import dp
-from kivy.properties import BooleanProperty, StringProperty
+from kivy.lang import Builder
+from kivy.metrics import dp, sp
+from kivy.properties import StringProperty, NumericProperty, BooleanProperty, ListProperty
+from kivy.uix.behaviors import ButtonBehavior
 from kivy.uix.boxlayout import BoxLayout
-from kivy.uix.button import Button
 from kivy.uix.gridlayout import GridLayout
 from kivy.uix.label import Label
 from kivy.uix.scrollview import ScrollView
-from kivy.uix.textinput import TextInput
 from kivy.uix.widget import Widget
+from kivy.uix.textinput import TextInput
+from kivy.uix.switch import Switch
+from kivy.graphics import Color, RoundedRectangle, Rectangle
+from kivy.utils import get_color_from_hex
+from kivy.animation import Animation
 
-from kick_core import BotSettings, EventBus, KickViewerBot, MAX_VIEWERS_LIMIT
+from bot_engine import BotSettings, KickViewerBot, BotStats, HAS_CURL_CFFI, VERSION
 
-# Black & white theme
-BG = (0, 0, 0, 1)
-PANEL = (0.08, 0.08, 0.08, 1)
-PANEL_2 = (0.12, 0.12, 0.12, 1)
-WHITE = (1, 1, 1, 1)
-MUTED = (0.72, 0.72, 0.72, 1)
-DIM = (0.45, 0.45, 0.45, 1)
-LINE = (0.28, 0.28, 0.28, 1)
-ACCENT = (1, 1, 1, 1)
-DANGER = (0.85, 0.85, 0.85, 1)
+C = {
+    "bg":       "#0D0F14",
+    "surface":  "#161A23",
+    "surface2": "#1E2330",
+    "accent":   "#53C28B",
+    "danger":   "#E05252",
+    "warn":     "#E8A838",
+    "text":     "#E8ECF4",
+    "text_dim": "#7A8499",
+    "border":   "#2A3045",
+}
 
+def c(k): return get_color_from_hex(C[k])
 
-def mono_font():
-    # Kivy default font is fine; we keep it simple and portable.
-    return "Roboto"
+KV = """
+<StatBlock>:
+    orientation: 'vertical'
+    spacing: dp(2)
+    padding: dp(8)
+    canvas.before:
+        Color:
+            rgba: 0.12, 0.14, 0.19, 1
+        RoundedRectangle:
+            pos: self.pos
+            size: self.size
+            radius: [dp(10),]
+    Label:
+        text: root.value
+        font_size: sp(20)
+        bold: True
+        color: root.val_color
+        size_hint_y: None
+        height: dp(30)
+        halign: 'center'
+    Label:
+        text: root.title
+        font_size: sp(10)
+        color: 0.48, 0.52, 0.6, 1
+        size_hint_y: None
+        height: dp(16)
+        halign: 'center'
+"""
 
+Builder.load_string(KV)
 
-class BWTextInput(TextInput):
-    def __init__(self, **kwargs):
-        kwargs.setdefault("background_normal", "")
-        kwargs.setdefault("background_active", "")
-        kwargs.setdefault("background_color", PANEL_2)
-        kwargs.setdefault("foreground_color", WHITE)
-        kwargs.setdefault("cursor_color", WHITE)
-        kwargs.setdefault("hint_text_color", DIM)
-        kwargs.setdefault("padding", [dp(12), dp(10), dp(12), dp(10)])
-        kwargs.setdefault("font_size", "15sp")
-        kwargs.setdefault("write_tab", False)
-        super().__init__(**kwargs)
+class StatBlock(BoxLayout):
+    value     = StringProperty("0")
+    title     = StringProperty("")
+    val_color = ListProperty([0.33, 0.76, 0.54, 1])
 
-
-class BWButton(Button):
-    def __init__(self, primary=False, danger=False, **kwargs):
-        self._primary = primary
-        self._danger = danger
-        kwargs.setdefault("background_normal", "")
-        kwargs.setdefault("background_down", "")
-        kwargs.setdefault("background_color", (0, 0, 0, 0))
-        kwargs.setdefault("color", WHITE if primary else MUTED)
-        kwargs.setdefault("bold", True)
-        kwargs.setdefault("font_size", "14sp")
-        super().__init__(**kwargs)
-        self.bind(pos=self._redraw, size=self._redraw, state=self._redraw)
-        Clock.schedule_once(lambda *_: self._redraw(), 0)
-
-    def _redraw(self, *_):
-        self.canvas.before.clear()
-        from kivy.graphics import Color, RoundedRectangle, Line
+class RoundCard(BoxLayout):
+    def __init__(self, **kw):
+        super().__init__(**kw)
         with self.canvas.before:
-            if self.disabled:
-                bg = (0.12, 0.12, 0.12, 1)
-                border = (0.25, 0.25, 0.25, 1)
-                txt = (0.45, 0.45, 0.45, 1)
-            elif self._primary:
-                bg = (1, 1, 1, 1) if self.state != "down" else (0.82, 0.82, 0.82, 1)
-                border = (1, 1, 1, 1)
-                txt = (0, 0, 0, 1)
-            elif self._danger:
-                bg = (0.18, 0.18, 0.18, 1) if self.state != "down" else (0.28, 0.28, 0.28, 1)
-                border = (0.7, 0.7, 0.7, 1)
-                txt = (1, 1, 1, 1)
-            else:
-                bg = (0.12, 0.12, 0.12, 1) if self.state != "down" else (0.22, 0.22, 0.22, 1)
-                border = (0.45, 0.45, 0.45, 1)
-                txt = (1, 1, 1, 1)
-            Color(*bg)
-            RoundedRectangle(pos=self.pos, size=self.size, radius=[dp(10)])
-            Color(*border)
-            Line(rounded_rectangle=(self.x, self.y, self.width, self.height, dp(10)), width=1)
-        self.color = txt
+            Color(*c("surface"))
+            self._rect = RoundedRectangle(pos=self.pos, size=self.size, radius=[dp(14)])
+        self.bind(pos=self._upd, size=self._upd)
+    def _upd(self, *_):
+        self._rect.pos  = self.pos
+        self._rect.size = self.size
 
-
-class Section(BoxLayout):
-    def __init__(self, title="", **kwargs):
-        kwargs.setdefault("orientation", "vertical")
-        kwargs.setdefault("size_hint_y", None)
-        kwargs.setdefault("padding", [dp(14), dp(12), dp(14), dp(12)])
-        kwargs.setdefault("spacing", dp(8))
-        super().__init__(**kwargs)
-        self.bind(minimum_height=self.setter("height"))
-        self._title = title
-        self.bind(pos=self._redraw, size=self._redraw)
-        if title:
-            lbl = Label(
-                text=title,
-                color=MUTED,
-                font_size="12sp",
-                bold=True,
-                halign="left",
-                valign="middle",
-                size_hint_y=None,
-                height=dp(18),
-            )
-            lbl.bind(size=lambda w, *_: setattr(w, "text_size", (w.width, w.height)))
-            self.add_widget(lbl)
-
-    def _redraw(self, *_):
-        self.canvas.before.clear()
-        from kivy.graphics import Color, RoundedRectangle, Line
+class GlowButton(ButtonBehavior, BoxLayout):
+    def __init__(self, text="OK", color=None, **kw):
+        super().__init__(**kw)
+        self.size_hint_y = None
+        self.height = dp(48)
+        self._col = color or c("accent")
         with self.canvas.before:
-            Color(*PANEL)
-            RoundedRectangle(pos=self.pos, size=self.size, radius=[dp(14)])
-            Color(*LINE)
-            Line(rounded_rectangle=(self.x, self.y, self.width, self.height, dp(14)), width=1)
+            self._gc = Color(*self._col)
+            self._gr = RoundedRectangle(pos=self.pos, size=self.size, radius=[dp(12)])
+        self.bind(pos=self._upd, size=self._upd)
+        self._lbl = Label(text=text, font_size=sp(14), bold=True, color=c("text"))
+        self.add_widget(self._lbl)
+    def _upd(self, *_):
+        self._gr.pos  = self.pos
+        self._gr.size = self.size
+    def set_active(self, active):
+        self._gc.rgba = self._col if active else c("surface2")
+    def on_press(self):
+        anim = Animation(height=dp(44), duration=0.07) + Animation(height=dp(48), duration=0.07)
+        anim.start(self)
 
-class KickViewerApp(App):
-    mode = StringProperty("no_proxy")  # "no_proxy" or "own_proxy"
-    running_state = BooleanProperty(False)
+class LogLine(BoxLayout):
+    _COLORS = {
+        "Baslatiliyor": "#53C28B", "aktif": "#53C28B",
+        "Durdur": "#E8A838", "sinyal": "#E8A838",
+        "yuklu degil": "#E05252", "Final": "#53C28B",
+        "Aktif:": "#7EC8E3",
+    }
+    def __init__(self, msg, **kw):
+        super().__init__(**kw)
+        self.size_hint_y = None
+        self.height = dp(22)
+        col = "#7A8499"
+        for key, val in self._COLORS.items():
+            if key in msg:
+                col = val
+                break
+        lbl = Label(
+            text=msg, font_size=sp(11),
+            color=get_color_from_hex(col),
+            text_size=(None, None),
+            halign="left", valign="middle",
+        )
+        lbl.bind(size=lambda w, s: setattr(w, "text_size", (s[0], None)))
+        self.add_widget(lbl)
+
+def _field(hint, default="", pw=False):
+    f = TextInput(
+        hint_text=hint, text=default, password=pw,
+        multiline=False, size_hint_y=None, height=dp(44),
+        background_color=get_color_from_hex(C["surface2"]),
+        foreground_color=c("text"),
+        hint_text_color=c("text_dim"),
+        cursor_color=c("accent"),
+        padding=[dp(10), dp(12)],
+    )
+    return f
+
+class HomeScreen(BoxLayout):
+    def __init__(self, app_ref, **kw):
+        super().__init__(orientation="vertical", spacing=dp(8),
+                         padding=dp(12), **kw)
+        self.app = app_ref
+        self._build()
+
+    def _build(self):
+        hdr = BoxLayout(size_hint_y=None, height=dp(52))
+        logo = Label(
+            text="[b][color=53C28B]KICK[/color] VIEWER BOT[/b]",
+            markup=True, font_size=sp(18), color=c("text"),
+            halign="left", size_hint_x=0.65,
+        )
+        logo.bind(size=lambda w, s: setattr(w, "text_size", s))
+        credit = Label(
+            text="[color=7A8499]by [b]redlue[/b][/color]",
+            markup=True, font_size=sp(11),
+            halign="right", size_hint_x=0.35,
+        )
+        credit.bind(size=lambda w, s: setattr(w, "text_size", s))
+        hdr.add_widget(logo)
+        hdr.add_widget(credit)
+        self.add_widget(hdr)
+
+        div = Widget(size_hint_y=None, height=dp(1))
+        with div.canvas:
+            Color(*c("border"))
+            self._divr = Rectangle(pos=div.pos, size=div.size)
+        div.bind(pos=lambda w, p: setattr(self._divr, "pos", p),
+                 size=lambda w, s: setattr(self._divr, "size", s))
+        self.add_widget(div)
+
+        sg = GridLayout(cols=4, size_hint_y=None, height=dp(76), spacing=dp(5))
+        self.s_active = StatBlock(title="Aktif",    val_color=c("accent"))
+        self.s_ok     = StatBlock(title="Basarili", val_color=c("accent"))
+        self.s_fail   = StatBlock(title="Hata",     val_color=c("danger"))
+        self.s_rate   = StatBlock(title="Oran %",   val_color=c("warn"))
+        for s in (self.s_active, self.s_ok, self.s_fail, self.s_rate):
+            sg.add_widget(s)
+        self.add_widget(sg)
+
+        sr = BoxLayout(size_hint_y=None, height=dp(26), spacing=dp(6))
+        self.dot    = Label(text="⬤", font_size=sp(12), color=c("text_dim"),
+                            size_hint_x=None, width=dp(18))
+        self.st_lbl = Label(text="Hazir", font_size=sp(12), color=c("text_dim"), halign="left")
+        self.st_lbl.bind(size=lambda w, s: setattr(w, "text_size", s))
+        self.up_lbl = Label(text="00:00:00", font_size=sp(12), color=c("text_dim"), halign="right")
+        self.up_lbl.bind(size=lambda w, s: setattr(w, "text_size", s))
+        sr.add_widget(self.dot); sr.add_widget(self.st_lbl); sr.add_widget(self.up_lbl)
+        self.add_widget(sr)
+
+        log_card = RoundCard(orientation="vertical", padding=dp(6), spacing=dp(2))
+        lh = Label(text="[b]LOG[/b]", markup=True, font_size=sp(11),
+                   color=c("text_dim"), size_hint_y=None, height=dp(20), halign="left")
+        lh.bind(size=lambda w, s: setattr(w, "text_size", s))
+        log_card.add_widget(lh)
+        self.log_scroll = ScrollView()
+        self.log_list   = BoxLayout(orientation="vertical", spacing=dp(1), size_hint_y=None)
+        self.log_list.bind(minimum_height=self.log_list.setter("height"))
+        self.log_scroll.add_widget(self.log_list)
+        log_card.add_widget(self.log_scroll)
+        self.add_widget(log_card)
+
+        br = BoxLayout(size_hint_y=None, height=dp(52), spacing=dp(10))
+        self.btn_start = GlowButton("▶  BASLAT", color=c("accent"))
+        self.btn_stop  = GlowButton("■  DURDUR", color=c("danger"))
+        self.btn_start.bind(on_press=lambda *_: self.app.start_bot())
+        self.btn_stop.bind(on_press=lambda *_: self.app.stop_bot())
+        self.btn_stop.set_active(False)
+        br.add_widget(self.btn_start); br.add_widget(self.btn_stop)
+        self.add_widget(br)
+
+    @mainthread
+    def push_log(self, msg):
+        line = LogLine(msg=msg)
+        self.log_list.add_widget(line)
+        while len(self.log_list.children) > 200:
+            self.log_list.remove_widget(self.log_list.children[-1])
+        Clock.schedule_once(lambda dt: setattr(self.log_scroll, "scroll_y", 0), 0.05)
+
+    @mainthread
+    def update_stats(self, stats):
+        self.s_active.value = str(stats.active_connections)
+        self.s_ok.value     = str(stats.successful_connections)
+        self.s_fail.value   = str(stats.failed_connections)
+        self.s_rate.value   = f"{stats.success_rate:.0f}"
+        self.up_lbl.text    = stats.uptime_str
+
+    @mainthread
+    def set_running(self, running):
+        self.btn_start.set_active(not running)
+        self.btn_stop.set_active(running)
+        self.dot.color  = c("accent") if running else c("text_dim")
+        self.st_lbl.text = "Calisiyor" if running else "Durduruldu"
+        if not running:
+            self.up_lbl.text = "00:00:00"
+
+class SetupScreen(BoxLayout):
+    def __init__(self, app_ref, **kw):
+        super().__init__(orientation="vertical", spacing=dp(10),
+                         padding=[dp(14), dp(10), dp(14), dp(10)], **kw)
+        self.app = app_ref
+        self._build()
+
+    def _build(self):
+        hdr = Label(
+            text="[b]AYARLAR[/b]", markup=True,
+            font_size=sp(16), color=c("text"),
+            size_hint_y=None, height=dp(38), halign="left",
+        )
+        hdr.bind(size=lambda w, s: setattr(w, "text_size", s))
+        self.add_widget(hdr)
+
+        self.f_channel = _field("Kanal adi (ornek: xqc)")
+        self.f_viewers = _field("Hedef izleyici", "500")
+        self.f_proxy   = _field("Proxy dosyasi yolu (bos=proxysiz)")
+        self.f_token   = _field("Client token (bos=varsayilan)")
+        self.f_max     = _field("Max esz. baglanti (bos=otomatik)")
+        for f in (self.f_channel, self.f_viewers, self.f_proxy, self.f_token, self.f_max):
+            self.add_widget(f)
+
+        sw_row = BoxLayout(size_hint_y=None, height=dp(40), spacing=dp(10))
+        sw_lbl = Label(text="Detayli log", color=c("text"), font_size=sp(13), halign="left")
+        sw_lbl.bind(size=lambda w, s: setattr(w, "text_size", s))
+        self.sw = Switch(active=False, size_hint_x=None, width=dp(80))
+        sw_row.add_widget(sw_lbl); sw_row.add_widget(self.sw)
+        self.add_widget(sw_row)
+
+        self.add_widget(Widget())
+
+        save_btn = GlowButton("KAYDET", color=c("accent"))
+        save_btn.bind(on_press=self._save)
+        self.add_widget(save_btn)
+
+        footer = Label(
+            text=f"[color=7A8499]Kick Viewer Bot v{VERSION}  |  by [b]redlue[/b][/color]",
+            markup=True, font_size=sp(10),
+            size_hint_y=None, height=dp(24), halign="center",
+        )
+        footer.bind(size=lambda w, s: setattr(w, "text_size", s))
+        self.add_widget(footer)
+
+    def _save(self, *_):
+        from bot_engine import DEFAULT_CLIENT_TOKEN, MAX_VIEWERS_LIMIT
+        ch = self.f_channel.text.strip()
+        if not ch:
+            self.app._enqueue_log("Kanal adi bos olamaz"); return
+        try:
+            v = int(self.f_viewers.text.strip() or "500")
+        except ValueError:
+            v = 500
+        v = max(1, min(v, MAX_VIEWERS_LIMIT))
+        tok = self.f_token.text.strip() or DEFAULT_CLIENT_TOKEN
+        proxy = self.f_proxy.text.strip() or None
+        try:
+            mc = int(self.f_max.text.strip()) if self.f_max.text.strip() else None
+        except ValueError:
+            mc = None
+        self.app.pending_settings = BotSettings(
+            channel=ch, viewer_goal=v, proxy_file=proxy,
+            client_token=tok, max_concurrent=mc, verbose=self.sw.active,
+        )
+        self.app._enqueue_log(f"Kaydedildi: {ch} / {v} izleyici")
+
+class TabBtn(ButtonBehavior, BoxLayout):
+    def __init__(self, text, active=False, **kw):
+        super().__init__(**kw)
+        self.size_hint_y = None; self.height = dp(46)
+        self._active = active
+        self._lbl = Label(text=text, font_size=sp(13),
+                          color=c("accent") if active else c("text_dim"))
+        self.add_widget(self._lbl)
+        self._draw_indicator()
+        self.bind(pos=lambda *_: self._draw_indicator(),
+                  size=lambda *_: self._draw_indicator())
+
+    def set_active(self, v):
+        self._active = v
+        self._lbl.color = c("accent") if v else c("text_dim")
+        self._draw_indicator()
+
+    def _draw_indicator(self):
+        self.canvas.after.clear()
+        if self._active:
+            with self.canvas.after:
+                Color(*c("accent"))
+                Rectangle(pos=(self.x, self.y), size=(self.width, dp(2)))
+
+class RootLayout(BoxLayout):
+    def __init__(self, app_ref, **kw):
+        super().__init__(orientation="vertical", **kw)
+        with self.canvas.before:
+            Color(*c("bg"))
+            self._bg = Rectangle(pos=self.pos, size=self.size)
+        self.bind(pos=lambda *_: setattr(self._bg, "pos", self.pos),
+                  size=lambda *_: setattr(self._bg, "size", self.size))
+
+        tab_bar = BoxLayout(size_hint_y=None, height=dp(46))
+        with tab_bar.canvas.before:
+            Color(*c("surface"))
+            self._tb = Rectangle(pos=tab_bar.pos, size=tab_bar.size)
+        tab_bar.bind(pos=lambda w, p: setattr(self._tb, "pos", p),
+                     size=lambda w, s: setattr(self._tb, "size", s))
+
+        self.t_home  = TabBtn("🏠  ANA EKRAN", active=True)
+        self.t_setup = TabBtn("⚙  AYARLAR")
+        self.t_home.bind(on_press=lambda *_: self._switch(0))
+        self.t_setup.bind(on_press=lambda *_: self._switch(1))
+        tab_bar.add_widget(self.t_home)
+        tab_bar.add_widget(self.t_setup)
+        self.add_widget(tab_bar)
+
+        self.home  = HomeScreen(app_ref)
+        self.setup = SetupScreen(app_ref)
+        self._cont = BoxLayout()
+        self._cont.add_widget(self.home)
+        self.add_widget(self._cont)
+
+    def _switch(self, idx):
+        self.t_home.set_active(idx == 0)
+        self.t_setup.set_active(idx == 1)
+        self._cont.clear_widgets()
+        self._cont.add_widget(self.home if idx == 0 else self.setup)
+
+class KickBotApp(App):
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.title = "Kick Viewer Bot"
+        self.pending_settings: Optional[BotSettings] = None
+        self._bot: Optional[KickViewerBot] = None
+        self._bot_thread = None
+        self._running = False
+        self._log_queue: Queue = Queue()
+        self._root: Optional[RootLayout] = None
 
     def build(self):
-        self.title = "Kick Viewer"
-        Window.clearcolor = BG
-        self.bot = None
-        self.bot_thread = None
-        self.bot_loop = None
-        self.bus = EventBus()
-        self.bus.on_log = self._on_log
-        self.bus.on_stats = self._on_stats
-        self.bus.on_state = self._on_state
-        self._log_lines = []
-
-        root = BoxLayout(orientation="vertical", padding=[dp(16), dp(16), dp(16), dp(10)], spacing=dp(12))
-
-        # Header
-        header = BoxLayout(orientation="vertical", size_hint_y=None, height=dp(72), spacing=dp(2))
-        title = Label(
-            text="[b]KICK VIEWER[/b]",
-            markup=True,
-            color=WHITE,
-            font_size="30sp",
-            halign="left",
-            valign="middle",
-        )
-        title.bind(size=lambda w, *_: setattr(w, "text_size", (w.width, w.height)))
-        subtitle = Label(
-            text="clean black & white control panel",
-            color=DIM,
-            font_size="12sp",
-            halign="left",
-            valign="middle",
-        )
-        subtitle.bind(size=lambda w, *_: setattr(w, "text_size", (w.width, w.height)))
-        header.add_widget(title)
-        header.add_widget(subtitle)
-        root.add_widget(header)
-
-        scroll = ScrollView(do_scroll_x=False)
-        content = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(12))
-        content.bind(minimum_height=content.setter("height"))
-        scroll.add_widget(content)
-        root.add_widget(scroll)
-
-        # Channel / target section
-        sec = Section(title="CHANNEL")
-        self.channel_input = BWTextInput(
-            hint_text="Channel name (e.g. xqc)",
-            multiline=False,
-            size_hint_y=None,
-            height=dp(46),
-        )
-        sec.add_widget(self.channel_input)
-
-        row = BoxLayout(size_hint_y=None, height=dp(70), spacing=dp(10))
-        left = BoxLayout(orientation="vertical", spacing=dp(4))
-        lbl_n = Label(text="TARGET VIEWERS", color=MUTED, font_size="11sp", bold=True, halign="left", valign="middle", size_hint_y=None, height=dp(16))
-        lbl_n.bind(size=lambda w, *_: setattr(w, "text_size", (w.width, w.height)))
-        self.count_input = BWTextInput(hint_text="500", multiline=False, input_filter="int", size_hint_y=None, height=dp(46))
-        left.add_widget(lbl_n)
-        left.add_widget(self.count_input)
-
-        right = BoxLayout(orientation="vertical", spacing=dp(4))
-        lbl_mode = Label(text="MODE", color=MUTED, font_size="11sp", bold=True, halign="left", valign="middle", size_hint_y=None, height=dp(16))
-        lbl_mode.bind(size=lambda w, *_: setattr(w, "text_size", (w.width, w.height)))
-        mode_row = BoxLayout(size_hint_y=None, height=dp(46), spacing=dp(8))
-        self.btn_no_proxy = BWButton(text="No Proxy", primary=True)
-        self.btn_no_proxy.bind(on_release=lambda *_: self.set_mode("no_proxy"))
-        self.btn_own_proxy = BWButton(text="Own Proxy  ♛ PRO")
-        self.btn_own_proxy.bind(on_release=lambda *_: self.set_mode("own_proxy"))
-        mode_row.add_widget(self.btn_no_proxy)
-        mode_row.add_widget(self.btn_own_proxy)
-        right.add_widget(lbl_mode)
-        right.add_widget(mode_row)
-
-        row.add_widget(left)
-        row.add_widget(right)
-        sec.add_widget(row)
-
-        hint = Label(
-            text="No Proxy = uses your own internet/device connection.",
-            color=DIM,
-            font_size="11sp",
-            halign="left",
-            valign="middle",
-            size_hint_y=None,
-            height=dp(18),
-        )
-        hint.bind(size=lambda w, *_: setattr(w, "text_size", (w.width, w.height)))
-        self.mode_hint = hint
-        sec.add_widget(hint)
-        content.add_widget(sec)
-
-        # Proxy section (PRO)
-        self.proxy_section = Section(title="PRO  ♛  OWN PROXY")
-        phead = BoxLayout(size_hint_y=None, height=dp(36), spacing=dp(8))
-        ptitle = Label(
-            text="Add your proxies (one per line)",
-            color=MUTED,
-            font_size="12sp",
-            halign="left",
-            valign="middle",
-        )
-        ptitle.bind(size=lambda w, *_: setattr(w, "text_size", (w.width, w.height)))
-        self.btn_add_proxy = BWButton(text="+ Add Proxy's", size_hint_x=None, width=dp(140))
-        self.btn_add_proxy.bind(on_release=self._focus_proxy_input)
-        phead.add_widget(ptitle)
-        phead.add_widget(self.btn_add_proxy)
-        self.proxy_section.add_widget(phead)
-
-        self.proxy_input = BWTextInput(
-            hint_text="ip:port\nuser:pass@ip:port\nsocks5://ip:port",
-            multiline=True,
-            size_hint_y=None,
-            height=dp(130),
-        )
-        self.proxy_section.add_widget(self.proxy_input)
-
-        proxy_tools = BoxLayout(size_hint_y=None, height=dp(38), spacing=dp(8))
-        self.proxy_path_input = BWTextInput(
-            hint_text="Proxy file path (optional, e.g. /sdcard/proxy.txt)",
-            multiline=False,
-            size_hint_y=1,
-        )
-        self.btn_load_file = BWButton(text="Load File", size_hint_x=None, width=dp(100))
-        self.btn_load_file.bind(on_release=self._load_proxy_file)
-        proxy_tools.add_widget(self.proxy_path_input)
-        proxy_tools.add_widget(self.btn_load_file)
-        self.proxy_section.add_widget(proxy_tools)
-
-        self.proxy_note = Label(
-            text="Format: ip:port or user:pass@ip:port or socks5://ip:port",
-            color=DIM,
-            font_size="11sp",
-            halign="left",
-            valign="middle",
-            size_hint_y=None,
-            height=dp(18),
-        )
-        self.proxy_note.bind(size=lambda w, *_: setattr(w, "text_size", (w.width, w.height)))
-        self.proxy_section.add_widget(self.proxy_note)
-        content.add_widget(self.proxy_section)
-
-        # Action section
-        action = Section(title="CONTROL")
-        btn_row = BoxLayout(size_hint_y=None, height=dp(52), spacing=dp(10))
-        self.btn_start = BWButton(text="START", primary=True)
-        self.btn_start.bind(on_release=self.start_bot)
-        self.btn_stop = BWButton(text="STOP", danger=True)
-        self.btn_stop.bind(on_release=self.stop_bot)
-        self.btn_stop.disabled = True
-        btn_row.add_widget(self.btn_start)
-        btn_row.add_widget(self.btn_stop)
-        action.add_widget(btn_row)
-
-        self.status_label = Label(
-            text="Status: idle",
-            color=MUTED,
-            font_size="13sp",
-            halign="left",
-            valign="middle",
-            size_hint_y=None,
-            height=dp(24),
-        )
-        self.status_label.bind(size=lambda w, *_: setattr(w, "text_size", (w.width, w.height)))
-        action.add_widget(self.status_label)
-        content.add_widget(action)
-
-        # Stats
-        stats_sec = Section(title="LIVE STATS")
-        grid = GridLayout(cols=2, size_hint_y=None, height=dp(110), spacing=dp(6))
-        self.stat_active = self._stat_label("Active: 0")
-        self.stat_success = self._stat_label("Success: 0")
-        self.stat_failed = self._stat_label("Failed: 0")
-        self.stat_retries = self._stat_label("Retries: 0")
-        self.stat_rate = self._stat_label("Success rate: 0%")
-        self.stat_uptime = self._stat_label("Uptime: 0s")
-        for w in [self.stat_active, self.stat_success, self.stat_failed, self.stat_retries, self.stat_rate, self.stat_uptime]:
-            grid.add_widget(w)
-        stats_sec.add_widget(grid)
-        content.add_widget(stats_sec)
-
-        # Logs
-        log_sec = Section(title="LOG")
-        self.log_output = Label(
-            text="Ready.",
-            color=MUTED,
-            font_size="11sp",
-            halign="left",
-            valign="top",
-            size_hint_y=None,
-        )
-        self.log_output.bind(texture_size=self._sync_log_height)
-        self.log_output.bind(size=lambda w, *_: setattr(w, "text_size", (w.width, None)))
-        log_scroll = ScrollView(size_hint_y=None, height=dp(180), do_scroll_x=False)
-        log_scroll.add_widget(self.log_output)
-        log_sec.add_widget(log_scroll)
-        content.add_widget(log_sec)
-
-        # Footer credit
-        footer = Label(
-            text="created by redlue",
-            color=DIM,
-            font_size="10sp",
-            halign="center",
-            valign="middle",
-            size_hint_y=None,
-            height=dp(20),
-        )
-        footer.bind(size=lambda w, *_: setattr(w, "text_size", (w.width, w.height)))
-        root.add_widget(footer)
-
-        self.set_mode("no_proxy")
-        self._append_log("App ready. Choose mode and press START.")
-        return root
-
-    def _stat_label(self, text):
-        lbl = Label(
-            text=text,
-            color=WHITE,
-            font_size="13sp",
-            halign="left",
-            valign="middle",
-            size_hint_y=None,
-            height=dp(30),
-        )
-        lbl.bind(size=lambda w, *_: setattr(w, "text_size", (w.width, w.height)))
-        return lbl
-
-    def _sync_log_height(self, *_):
-        self.log_output.height = max(dp(180), self.log_output.texture_size[1] + dp(10))
-
-    def set_mode(self, mode):
-        self.mode = mode
-        is_proxy = mode == "own_proxy"
-        self.btn_no_proxy._primary = not is_proxy
-        self.btn_own_proxy._primary = is_proxy
-        self.btn_no_proxy._redraw()
-        self.btn_own_proxy._redraw()
-        # Show/hide proxy section visually by height/opacity
-        self.proxy_section.opacity = 1 if is_proxy else 0.45
-        self.proxy_section.disabled = not is_proxy
-        if is_proxy:
-            self.mode_hint.text = "Own Proxy (PRO) = uses your proxy list. Add proxies below."
-            self.btn_start.text = "START  ♛"
+        Window.clearcolor = c("bg")
+        self._root = RootLayout(self)
+        Clock.schedule_interval(self._flush_log, 0.1)
+        self._enqueue_log(f"Kick Viewer Bot v{VERSION} - by redlue")
+        if not HAS_CURL_CFFI:
+            self._enqueue_log("curl_cffi yuklu degil! pip install curl-cffi")
         else:
-            self.mode_hint.text = "No Proxy = uses your own internet/device connection."
-            self.btn_start.text = "START"
-        self.btn_start._redraw()
+            self._enqueue_log("Hazir. Ayarlar sekmesinden baslayin.")
+        return self._root
 
-    def _focus_proxy_input(self, *_):
-        if self.mode != "own_proxy":
-            self.set_mode("own_proxy")
-        self.proxy_input.focus = True
-
-    def _load_proxy_file(self, *_):
-        path = (self.proxy_path_input.text or "").strip()
-        if not path:
-            self._append_log("Enter a proxy file path first.")
-            return
-        if not os.path.exists(path):
-            self._append_log(f"Proxy file not found: {path}")
-            return
-        try:
-            with open(path, "r", encoding="utf-8", errors="ignore") as f:
-                content = f.read()
-            # merge with existing, keep unique-ish simple append
-            existing = (self.proxy_input.text or "").strip()
-            merged = (existing + "\n" + content).strip() if existing else content.strip()
-            self.proxy_input.text = merged
-            count = len([l for l in merged.splitlines() if l.strip() and not l.strip().startswith("#")])
-            self._append_log(f"Loaded proxies from file ({count} lines).")
-        except Exception as e:
-            self._append_log(f"Failed to read proxy file: {e}")
-
-    def _append_log(self, msg, level="info"):
+    def _enqueue_log(self, msg):
         ts = datetime.now().strftime("%H:%M:%S")
-        line = f"[{ts}] {msg}"
-        self._log_lines.append(line)
-        # keep last 200 lines
-        if len(self._log_lines) > 200:
-            self._log_lines = self._log_lines[-200:]
-        self.log_output.text = "\n".join(self._log_lines)
+        self._log_queue.put(f"[{ts}] {msg}")
 
-    def _on_log(self, level, msg):
-        Clock.schedule_once(lambda dt: self._append_log(msg, level))
-
-    def _on_stats(self, stats, proxy_stats):
-        def update(_dt):
-            self.stat_active.text = f"Active: {stats.active_connections}"
-            self.stat_success.text = f"Success: {stats.successful_connections}"
-            self.stat_failed.text = f"Failed: {stats.failed_connections}"
-            self.stat_retries.text = f"Retries: {stats.total_retries}"
-            self.stat_rate.text = f"Success rate: {stats.success_rate:.1f}%"
-            self.stat_uptime.text = f"Uptime: {stats.uptime_str}"
-            if self.mode == "own_proxy":
-                self.status_label.text = (
-                    f"Status: running | proxies total={proxy_stats.get('total',0)} "
-                    f"healthy={proxy_stats.get('healthy',0)} dead={proxy_stats.get('dead',0)}"
-                )
-            else:
-                self.status_label.text = "Status: running (No Proxy)"
-        Clock.schedule_once(update)
-
-    def _on_state(self, state):
-        def update(_dt):
-            if state == "running":
-                self.running_state = True
-                self.btn_start.disabled = True
-                self.btn_stop.disabled = False
-                self.status_label.text = "Status: running"
-            elif state == "stopping":
-                self.status_label.text = "Status: stopping..."
-                self.btn_stop.disabled = True
-            elif state == "stopped":
-                self.running_state = False
-                self.btn_start.disabled = False
-                self.btn_stop.disabled = True
-                self.status_label.text = "Status: stopped"
-        Clock.schedule_once(update)
-
-    def _collect_settings(self):
-        channel = (self.channel_input.text or "").strip().lower()
-        if not channel:
-            raise ValueError("Channel name is required.")
-
-        raw_count = (self.count_input.text or "").strip()
-        if not raw_count:
-            raise ValueError("Target viewer count is required.")
+    def _flush_log(self, dt):
         try:
-            viewers = int(raw_count)
-        except ValueError:
-            raise ValueError("Target viewer count must be a number.")
-        if viewers < 1:
-            raise ValueError("Target viewer count must be at least 1.")
-        if viewers > MAX_VIEWERS_LIMIT:
-            viewers = MAX_VIEWERS_LIMIT
-            self.count_input.text = str(viewers)
-
-        use_proxy = self.mode == "own_proxy"
-        proxy_lines = []
-        proxy_file = None
-        if use_proxy:
-            raw = (self.proxy_input.text or "").strip()
-            if raw:
-                proxy_lines = [l.strip() for l in raw.splitlines() if l.strip()]
-            proxy_file = (self.proxy_path_input.text or "").strip() or None
-            if not proxy_lines and not proxy_file:
-                raise ValueError("Own Proxy mode is selected. Add proxies or provide a proxy file path.")
-
-        return BotSettings(
-            channel=channel,
-            viewer_goal=viewers,
-            use_proxy=use_proxy,
-            proxy_file=proxy_file,
-            proxy_lines=proxy_lines,
-        )
-
-    def start_bot(self, *_):
-        if self.running_state:
-            return
-        try:
-            settings = self._collect_settings()
-        except Exception as e:
-            self._append_log(f"Input error: {e}")
-            return
-
-        # Warn about Android/runtime limitation honestly in log (not blocking)
-        if settings.use_proxy and not settings.proxy_lines and settings.proxy_file and not os.path.exists(settings.proxy_file):
-            self._append_log(f"Proxy file not found: {settings.proxy_file}")
-            return
-
-        self._append_log(f"Starting... channel={settings.channel} viewers={settings.viewer_goal} mode={'Own Proxy' if settings.use_proxy else 'No Proxy'}")
-        self.btn_start.disabled = True
-        self.btn_stop.disabled = False
-        self.status_label.text = "Status: starting..."
-
-        self.bot = KickViewerBot(settings=settings, bus=self.bus)
-        self.bot_loop = asyncio.new_event_loop()
-
-        def run_loop():
-            asyncio.set_event_loop(self.bot_loop)
-            try:
-                self.bot_loop.run_until_complete(self.bot.run_forever())
-            except Exception as e:
-                self.bus.log("error", f"Bot crashed: {e}")
-                self.bus.state("stopped")
-            finally:
-                try:
-                    pending = asyncio.all_tasks(self.bot_loop)
-                    for t in pending:
-                        t.cancel()
-                    if pending:
-                        self.bot_loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
-                except Exception:
-                    pass
-                try:
-                    self.bot_loop.close()
-                except Exception:
-                    pass
-
-        self.bot_thread = threading.Thread(target=run_loop, daemon=True, name="kick-bot-loop")
-        self.bot_thread.start()
-
-    def stop_bot(self, *_):
-        if not self.bot or not self.bot_loop:
-            self._append_log("Bot is not running.")
-            return
-        self._append_log("Stop requested...")
-        self.status_label.text = "Status: stopping..."
-        self.btn_stop.disabled = True
-        loop = self.bot_loop
-        bot = self.bot
-
-        async def _stop():
-            try:
-                await bot.stop()
-            except Exception as e:
-                self.bus.log("error", f"Stop error: {e}")
-                self.bus.state("stopped")
-
-        try:
-            fut = asyncio.run_coroutine_threadsafe(_stop(), loop)
-            # don't block UI; result will come via callbacks
-        except Exception as e:
-            self._append_log(f"Stop failed: {e}")
-            self.btn_start.disabled = False
-            self.btn_stop.disabled = True
-
-    def on_stop(self):
-        # Called when app closes
-        try:
-            if self.bot and self.bot_loop and self.bot_loop.is_running():
-                asyncio.run_coroutine_threadsafe(self.bot.stop(), self.bot_loop)
-        except Exception:
+            while True:
+                msg = self._log_queue.get_nowait()
+                if self._root:
+                    self._root.home.push_log(msg)
+        except Empty:
             pass
 
+    def start_bot(self):
+        if self._running:
+            self._enqueue_log("Bot zaten calisiyor"); return
+        if not self.pending_settings:
+            self._enqueue_log("Once Ayarlar sekmesinden kanali yapilandirin")
+            self._root._switch(1); return
+        self._running = True
+        self._root.home.set_running(True)
+        self._bot = KickViewerBot(
+            settings=self.pending_settings,
+            log_callback=self._enqueue_log,
+            stats_callback=self._on_stats,
+        )
+        self._bot_thread = threading.Thread(target=self._run_thread, daemon=True)
+        self._bot_thread.start()
+
+    def _run_thread(self):
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        try:
+            loop.run_until_complete(self._bot.start())
+        except Exception as e:
+            self._enqueue_log(f"Bot hatasi: {e}")
+        finally:
+            loop.close()
+            self._on_finished()
+
+    @mainthread
+    def _on_finished(self):
+        self._running = False
+        if self._root:
+            self._root.home.set_running(False)
+        self._enqueue_log("Bot durduruldu.")
+
+    def stop_bot(self):
+        if not self._running or not self._bot: return
+        self._enqueue_log("Durdurma sinyali gonderildi...")
+        loop = asyncio.new_event_loop()
+        t = threading.Thread(
+            target=lambda: loop.run_until_complete(self._bot.stop()), daemon=True)
+        t.start()
+
+    @mainthread
+    def _on_stats(self, stats):
+        if self._root:
+            self._root.home.update_stats(stats)
 
 if __name__ == "__main__":
-    KickViewerApp().run()
+    KickBotApp().run()
