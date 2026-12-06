@@ -5,10 +5,10 @@ from enum import Enum
 from typing import Any,Dict,List,Optional,Set,Tuple
 from collections import defaultdict
 try:
-    from curl_cffi.requests import AsyncSession
+    import httpx
     HAS_CURL_CFFI=True
 except ImportError:
-    HAS_CURL_CFFI=False;AsyncSession=None
+    HAS_CURL_CFFI=False;httpx=None
 try:
     from websockets.asyncio.client import connect as ws_connect
     from websockets.exceptions import ConnectionClosed
@@ -174,25 +174,38 @@ class StatsCollector:
         async with self._lock:self._stats.total_bytes_received+=received
     async def snapshot(self):
         async with self._lock:return self._stats
-CHROME_IMPERSONATE="chrome120"
+
+HEADERS_BASE={
+    "Accept":"application/json, text/plain, */*",
+    "Accept-Language":"en-US,en;q=0.9",
+    "Origin":"https://kick.com",
+    "Referer":"https://kick.com/",
+    "Cache-Control":"no-cache",
+}
+
 async def _fetch_token(client_token,proxy,timeout):
     proxy_url=proxy.http_url if proxy else None
-    headers={"User-Agent":UserAgentManager().get_random(),"Accept":"application/json","Origin":"https://kick.com","Referer":"https://kick.com/","X-CLIENT-TOKEN":client_token}
-    async with AsyncSession(impersonate=CHROME_IMPERSONATE) as s:
-        await s.get("https://kick.com",headers=headers,proxies={"https":proxy_url} if proxy_url else None,timeout=timeout)
-        resp=await s.get("https://websockets.kick.com/viewer/v1/token",headers=headers,proxies={"https":proxy_url} if proxy_url else None,timeout=timeout)
+    headers={**HEADERS_BASE,"X-CLIENT-TOKEN":client_token}
+    proxies={"http://":proxy_url,"https://":proxy_url} if proxy_url else None
+    async with httpx.AsyncClient(proxies=proxies,timeout=timeout,follow_redirects=True) as s:
+        headers["User-Agent"]=UserAgentManager().get_random()
+        await s.get("https://kick.com",headers=headers)
+        resp=await s.get("https://websockets.kick.com/viewer/v1/token",headers=headers)
     if resp.status_code>=400:raise RuntimeError(f"Token request failed: {resp.status_code}")
     return resp.json()["data"]["token"]
+
 async def _fetch_channel_info(channel,proxy,timeout):
     proxy_url=proxy.http_url if proxy else None
-    headers={"User-Agent":UserAgentManager().get_random(),"Accept":"application/json","Origin":"https://kick.com"}
-    async with AsyncSession(impersonate=CHROME_IMPERSONATE) as s:
-        resp=await s.get(f"https://kick.com/api/v2/channels/{channel}",headers=headers,proxies={"https":proxy_url} if proxy_url else None,timeout=timeout)
+    headers={**HEADERS_BASE,"User-Agent":UserAgentManager().get_random()}
+    proxies={"http://":proxy_url,"https://":proxy_url} if proxy_url else None
+    async with httpx.AsyncClient(proxies=proxies,timeout=timeout,follow_redirects=True) as s:
+        resp=await s.get(f"https://kick.com/api/v2/channels/{channel}",headers=headers)
     if resp.status_code>=400:raise RuntimeError(f"Channel request failed: {resp.status_code}")
     data=resp.json()
     cid=data.get("id") or data.get("data",{}).get("id")
     if not cid:raise ValueError("Channel ID not found")
     return StreamInfo(channel_id=int(cid),channel_name=channel,viewer_count=data.get("viewer_count",0))
+
 class WSConnection:
     def __init__(self,conn_id,token,channel_id,proxy,user_agent,stats,settings):
         self.id=conn_id;self.token=token;self.channel_id=channel_id
@@ -240,6 +253,7 @@ class WSConnection:
         if self.ws:
             try:await self.ws.close()
             except Exception:pass
+
 class ViewerWorker:
     def __init__(self,worker_id,settings,proxy_pool,stats,ua_mgr,sem):
         self.id=worker_id;self.settings=settings;self.pool=proxy_pool
@@ -279,6 +293,7 @@ class ViewerWorker:
             self._task.cancel()
             try:await self._task
             except asyncio.CancelledError:pass
+
 class KickViewerBot:
     def __init__(self,settings,log_callback=None,stats_callback=None):
         self.settings=settings;self._log_cb=log_callback;self._stats_cb=stats_callback
@@ -291,7 +306,7 @@ class KickViewerBot:
             try:self._log_cb(msg)
             except Exception:pass
     async def start(self):
-        if not HAS_CURL_CFFI:self._log("curl_cffi yuklu degil");return
+        if not HAS_CURL_CFFI:self._log("httpx yuklu degil");return
         if ws_connect is None:self._log("websockets yuklu degil");return
         proxy_count=self.proxy_pool.stats["total"]
         n=self.settings.effective_concurrency(proxy_count)
